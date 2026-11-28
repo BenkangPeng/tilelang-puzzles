@@ -1,0 +1,12 @@
+{
+    "python.analysis.extraPaths": [
+        // Add the path that Pylance uses to jump to the defination.
+        "~/github/tilelang",
+         // TODO(benkang): The newest tilelang has been built on tvm-tirx,
+         // so maybe need to change the path below to the related one.
+        "~/github/tilelang/3rdparty/tvm/python"
+    ],
+    "python.analysis.useLibraryCodeForTypes": true,
+    "python-envs.defaultEnvManager": "ms-python.python:conda",
+    "python-envs.defaultPackageManager": "ms-python.python:conda"
+}
