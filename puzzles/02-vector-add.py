@@ -81,9 +81,6 @@ Inputs:
 Output:
     C: Tensor([N,], T.float16)  # output tensor
 
-Output:
-    C: [N,]  # output tensor
-
 Definition:
     for i in range(N):
         C[i] = max(0, A[i] * B[i])
@@ -106,6 +103,11 @@ def tl_mul_relu_1d(A, B, BLOCK_N: int):
     C = T.empty((N,), T.float16)
 
     # TODO: Implement this function
+    with T.Kernel(N // BLOCK_N, threads=256) as bx:
+        base_idx = bx * BLOCK_N
+        for i in T.Parallel(BLOCK_N):
+            mul_ = A[base_idx + i] * B[base_idx + i]
+            C[base_idx + i] = T.if_then_else(mul_ > 0, mul_, 0)
 
     return C
 
@@ -131,7 +133,7 @@ allocated when you declare local variables within a kernel.
 
 Our previous implementation loads data directly from A and B and stores the result to C, where A, B,
 and C are all passed as global memory pointers. This is inefficient because it requires accessing
-global memory for every single element. You can use print_source_code() to inspect the generated
+global memory for every single element. You can use show_source() to inspect the generated
 CUDA code.
 
 Here, we consider using registers to optimize the kernel. The key idea is to copy multiple data
@@ -169,6 +171,20 @@ def tl_mul_relu_1d_mem(A, B, BLOCK_N: int):
     C = T.empty((N,), dtype)
 
     # TODO: Implement this function
+    with T.Kernel(N // BLOCK_N, threads=256) as bx:
+        A_local = T.alloc_fragment((BLOCK_N), dtype=dtype)
+        B_local = T.alloc_fragment((BLOCK_N), dtype=dtype)
+        C_local = T.alloc_fragment((BLOCK_N), dtype=dtype)
+
+        base_idx = bx * BLOCK_N
+        # tilelang后端自动优化成，每次取四个数(合并访问)
+        T.copy(A[base_idx], A_local)
+        T.copy(B[base_idx], B_local)
+
+        for i in T.Parallel(BLOCK_N):
+            C_local[i] = T.if_then_else(A_local[i] * B_local[i] > 0, A_local[i] * B_local[i], 0)
+
+        T.copy(C_local, C[base_idx])
 
     return C
 
@@ -180,11 +196,11 @@ def run_mul_relu_1d_mem():
 
     print("Naive TL Implementation: ")
     tl_mul_relu_kernel = tl_mul_relu_1d.compile(N=N, BLOCK_N=BLOCK_N)
-    tl_mul_relu_kernel.print_source_code()
+    tl_mul_relu_kernel.show_source()
 
     print("Optimized Version")
     tl_mul_relu_kernel_opt = tl_mul_relu_1d_mem.compile(N=N, BLOCK_N=BLOCK_N)
-    tl_mul_relu_kernel_opt.print_source_code()
+    tl_mul_relu_kernel_opt.show_source()
 
     test_puzzle(tl_mul_relu_1d_mem, ref_mul_relu_1d, {"N": N, "BLOCK_N": BLOCK_N})
     bench_puzzle(

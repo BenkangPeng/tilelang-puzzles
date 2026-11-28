@@ -26,6 +26,8 @@ def run_gemm():
 
         C = T.empty((M, N), T.float16)
 
+        # grid.x = M // block_M; grid.y = N // block_N
+        # bx对应threadblock.x, by对应threadblock.y
         with T.Kernel(T.ceildiv(M, block_M), T.ceildiv(N, block_N), threads=128) as (
             bx,
             by,
@@ -35,6 +37,11 @@ def run_gemm():
             C_local = T.alloc_fragment((block_M, block_N), T.float32)
             T.clear(C_local)
             for k in T.Pipelined(T.ceildiv(K, block_K), num_stages=3):
+                # 以下为简写，完整的写法(可替换运行):
+                # T.copy(A[bx * block_M : bx * block_M + block_M, k * block_K : k * block_K + block_K], A_shared)
+                # 表示将A矩阵的, row bx * block_M to row bx * block_M + block_M , column k * block_K to column k * block_K + block_K
+                # 中的元素，copy to A_shared
+                # 因为拷贝的范围可由A_shared size推导，因此可简写成:
                 T.copy(A[bx * block_M, k * block_K], A_shared)
                 T.copy(B[k * block_K, by * block_N], B_shared)
                 T.gemm(A_shared, B_shared, C_local)

@@ -105,6 +105,8 @@ def tl_copy_1d_multi_threads(A):
     B = T.empty((N,), T.float16)
 
     # TODO: Implement this function
+    with T.Kernel(1, 256) as _:
+        T.copy(A, B)
 
     return B
 
@@ -152,6 +154,9 @@ def tl_copy_1d_parallel(A, BLOCK_N: int):
     B = T.empty((N,), T.float16)
 
     # TODO: Implement this function
+    # 每个threadblock处理BLOCK_N个元素的copy，共需要 N // BLOCK_N 个threadblock
+    with T.Kernel(T.ceildiv(N, BLOCK_N), threads=256) as bx:
+        T.copy(A[bx * BLOCK_N : (bx + 1) * BLOCK_N], B[bx * BLOCK_N : (bx + 1) * BLOCK_N])
 
     return B
 
