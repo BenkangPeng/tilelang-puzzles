@@ -58,6 +58,21 @@ def tl_outer_add(A, B, BLOCK_N: int, BLOCK_M: int):
     C = T.empty((N, M), dtype)
 
     # TODO: Implement this function
+    with T.Kernel(N // BLOCK_N , M // BLOCK_M, threads=256) as (bx, by):
+        A_local = T.alloc_fragment((BLOCK_N,), dtype=dtype)
+        B_local = T.alloc_fragment((BLOCK_M,), dtype=dtype)
+        C_local = T.alloc_fragment((BLOCK_N, BLOCK_M), dtype=dtype)
+
+        n_idx = bx * BLOCK_N
+        m_idx = by * BLOCK_M
+        T.copy(A[n_idx], A_local)
+        T.copy(B[m_idx], B_local)
+
+        for i, j in T.Parallel(BLOCK_N, BLOCK_M):
+            C_local[i, j] = A_local[i] + B_local[j]
+
+        T.copy(C_local, C[n_idx, m_idx])
+
 
     return C
 
