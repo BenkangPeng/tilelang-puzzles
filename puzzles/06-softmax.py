@@ -44,7 +44,7 @@ Inputs:
     M: int   # size of the tensor. 1 <= M <= 16384
 
 Output:
-    B: Tensor([N, M], float16)  # output tensor
+    B: Tensor([N, M], float32)  # output tensor
 
 Intermediates:
     MAX: float32  # max value of each row
@@ -76,7 +76,9 @@ def ref_softmax(A: torch.Tensor):
         tilelang.PassConfigKey.TL_DISABLE_TMA_LOWER: True,
     },
 )
-def tl_softmax(A, BLOCK_N: int, BLOCK_M: int):
+def tl_softmax_naive(A, BLOCK_N: int, BLOCK_M: int):
+    """"Naive implementation of softmax by using 3 passes."""
+
     log2_e = 1.44269504
     N, M = T.const("N, M")
     dtype = T.float32
@@ -84,23 +86,49 @@ def tl_softmax(A, BLOCK_N: int, BLOCK_M: int):
     B = T.empty((N, M), dtype)
 
     # TODO: Implement this function
+    with T.Kernel(N // BLOCK_N, threads=512) as bx:
+        A_local = T.alloc_fragment((BLOCK_N, BLOCK_M), dtype=dtype)
+        B_local = T.alloc_fragment((BLOCK_N, BLOCK_M), dtype=dtype)
+        MAX_ = T.alloc_fragment((BLOCK_N,), dtype=dtype)
+        T.fill(MAX_, -T.infinity(dtype))
+
+        # Pass1: 求每一行的最大值
+        for i in T.Serial(M // BLOCK_M):
+            T.copy(A[bx * BLOCK_N, i * BLOCK_M], A_local)
+            T.reduce_max(A_local, MAX_, dim=1, clear=False)
+
+        # Pass2: 求每一行的和
+        SUM = T.alloc_fragment((BLOCK_N,), dtype=dtype)
+        T.clear(SUM)
+        for i in T.Serial(M // BLOCK_M):
+            T.copy(A[bx * BLOCK_N, i * BLOCK_M], A_local)
+            for bn, bm in T.Parallel(BLOCK_N, BLOCK_M):
+                B_local[bn, bm] = T.exp2(log2_e * (A_local[bn, bm] - MAX_[bn]))
+            T.reduce_sum(B_local, SUM, dim=1, clear=False)
+
+        # Pass3: 归一化写出
+        for i in T.Serial(M // BLOCK_M):
+            T.copy(A[bx * BLOCK_N, i * BLOCK_M], A_local)
+            for bn, bm in T.Parallel(BLOCK_N, BLOCK_M):
+                B_local[bn, bm] = T.exp2(log2_e * (A_local[bn, bm] - MAX_[bn])) / SUM[bn]
+            T.copy(B_local, B[bx * BLOCK_N, i * BLOCK_M])
 
     return B
 
 
 def run_softmax():
-    print("\n=== Softmax ===\n")
+    print("\n=== Naive Softmax(3 passes) ===\n")
     N = 4096
     M = 16384
     BLOCK_N = 16
     BLOCK_M = 256
     test_puzzle(
-        tl_softmax,
+        tl_softmax_naive,
         ref_softmax,
         {"N": N, "M": M, "BLOCK_N": BLOCK_N, "BLOCK_M": BLOCK_M},
     )
     bench_puzzle(
-        tl_softmax,
+        tl_softmax_naive,
         ref_softmax,
         {"N": N, "M": M, "BLOCK_N": BLOCK_N, "BLOCK_M": BLOCK_M},
         bench_torch=True,

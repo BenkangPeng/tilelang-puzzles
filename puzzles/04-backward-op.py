@@ -55,6 +55,21 @@ def tl_mul_relu_bcast(A, B, BLOCK_N: int, BLOCK_M: int):
     C = T.empty((N, M), dtype)
 
     # TODO: Implement this function
+    with T.Kernel(N // BLOCK_N, M // BLOCK_M) as (bx, by):
+        A_local = T.alloc_fragment((BLOCK_N, BLOCK_M), dtype=dtype)
+        B_local = T.alloc_fragment((BLOCK_M), dtype=dtype)
+        C_local = T.alloc_fragment((BLOCK_N, BLOCK_M), dtype=dtype)
+
+        n_idx = bx * BLOCK_N
+        m_idx = by * BLOCK_M
+        T.copy(A[n_idx, m_idx], A_local)
+        T.copy(B[m_idx], B_local)
+
+        for i, j in T.Parallel(BLOCK_N, BLOCK_M):
+            C_local[i, j] = A_local[i, j] * B_local[j]
+            C_local[i, j] = T.if_then_else(C_local[i, j] > 0, C_local[i, j], 0)
+
+        T.copy(C_local, C[n_idx, m_idx])
 
     return C
 
@@ -74,7 +89,7 @@ def run_mul_relu_bcast():
 
 """
 Now let's consider the backward of the above operation.
-We will compute the gradient of the loss w.r.t. A. So the dC is given and we
+We will compute the gradient of the loss w.r.t.(with respect to) A. So the dC is given and we
 need to compute dA. According to the chain rule, our computation task can be
 formalized as:
 
@@ -129,6 +144,23 @@ def tl_mul_relu_bwd(A, B, dC, BLOCK_N: int, BLOCK_M: int):
     dA = T.empty((N, M), dtype)
 
     # TODO: Implement this function
+    with T.Kernel(N // BLOCK_N, M // BLOCK_M, threads=256) as (bx, by):
+        A_local = T.alloc_fragment((BLOCK_N, BLOCK_M), dtype=dtype)
+        dA_local = T.alloc_fragment((BLOCK_N, BLOCK_M), dtype=dtype)
+        dC_local = T.alloc_fragment((BLOCK_N, BLOCK_M), dtype=dtype)
+        B_local = T.alloc_fragment((BLOCK_M,), dtype=dtype)
+
+        n_idx = bx * BLOCK_N
+        m_idx = by * BLOCK_M
+        T.copy(dC[n_idx, m_idx], dC_local)
+        T.copy(B[m_idx], B_local)
+        T.copy(A[n_idx, m_idx], A_local)
+
+        for i, j in T.Parallel(BLOCK_N, BLOCK_M):
+            dA_local[i, j] = dC_local[i, j] * B_local[j]
+            dA_local[i, j] = T.if_then_else(A_local[i, j] * B_local[j] > 0, dA_local[i, j], 0)
+
+        T.copy(dA_local, dA[n_idx, m_idx])
 
     return dA
 

@@ -64,6 +64,17 @@ def tl_reduce_sum(A, BLOCK_N: int, BLOCK_M: int):
     B = T.empty((N,), dtype)
 
     # TODO: Implement this function
+    with T.Kernel(N // BLOCK_N, threads=256) as bx:
+        A_local = T.alloc_fragment((BLOCK_N, BLOCK_M), dtype=dtype)
+        B_local = T.alloc_fragment((BLOCK_N,), dtype=dtype)
+        T.clear(B_local)
+
+        for i in T.Serial(M // BLOCK_M):
+            T.copy(A[bx * BLOCK_N, i * BLOCK_M], A_local)
+            T.reduce_sum(A_local, B_local, dim=1, clear=False)
+
+        T.copy(B_local, B[bx * BLOCK_N])
+
 
     return B
 
