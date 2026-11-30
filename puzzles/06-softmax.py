@@ -136,34 +136,44 @@ def tl_softmax_online(A, BLOCK_N: int, BLOCK_M: int):
         A_local = T.alloc_fragment((BLOCK_N, BLOCK_M), dtype=dtype)
         B_local = T.alloc_fragment((BLOCK_N, BLOCK_M), dtype=dtype)
 
-        # 之前所有的block中A的max
-        last_A_max = T.alloc_fragment((BLOCK_N,), dtype=dtype)
-        # 以前的block + 当前block 中A的max
+        # 之前的block + 当前block 中A的max (global running max)
         cur_A_max = T.alloc_fragment((BLOCK_N,), dtype=dtype)
+        # 当前block 自己的max
+        cur_block_max = T.alloc_fragment((BLOCK_N,), dtype=dtype)
         cur_A_exp = T.alloc_fragment((BLOCK_N, BLOCK_M), dtype=dtype)
         cur_A_exp_sum = T.alloc_fragment((BLOCK_N,), dtype=dtype)
 
-        # SUM = exp(m) * \sum(exp(xi-m))
+        # SUM = \sum(exp(xi - cur_A_max))
         SUM = T.alloc_fragment((BLOCK_N,), dtype=dtype)
 
         T.fill(cur_A_max, -T.infinity(dtype))
-        T.fill(last_A_max, -T.infinity(dtype))
         T.clear(SUM)
-        T.clear(B_local)
+        # T.clear(B_local) # 这个T.clear没必要，因为在读B_local之前，就会写一遍B_local
 
         for i in T.Serial(M // BLOCK_M):
             T.copy(A[bx * BLOCK_N, i * BLOCK_M], A_local)
-            T.copy(cur_A_max, last_A_max)
 
-            T.reduce_max(A_local, cur_A_max, dim=1, clear=False)
-            # 计算当前block的exp_sum
+            # 当前block自己的max（不 accumulate）
+            T.reduce_max(A_local, cur_block_max, dim=1, clear=True)
+
+            # FlashAttention 风格在线更新：先缩放旧的 SUM，再更新 running max
+            # m_prev - m_new <= 0，所以缩放因子 <= 1，不会溢出
+            for j in T.Parallel(BLOCK_N):
+                # 之前的block的max value
+                m_prev = cur_A_max[j]
+                # update the max value
+                cur_A_max[j] = T.max(m_prev, cur_block_max[j])
+                # Update/Scale the sum of previous block
+                SUM[j] = SUM[j] * T.exp2(log2_e * (m_prev - cur_A_max[j]))
+
+            # 对当前block的每一个元素做指数运算：exp(A - max) = exp2(log2_e * (A-max))
             for bn, bm in T.Parallel(BLOCK_N, BLOCK_M):
                 cur_A_exp[bn, bm] = T.exp2(log2_e * (A_local[bn, bm] - cur_A_max[bn]))
 
             T.reduce_sum(cur_A_exp, cur_A_exp_sum, dim=1, clear=True)
 
             for j in T.Parallel(BLOCK_N):
-                SUM[j] = SUM[j] * T.exp2(log2_e * (last_A_max[j] - cur_A_max[j])) + cur_A_exp_sum[j]
+                SUM[j] += cur_A_exp_sum[j]
 
         for i in T.Serial(M // BLOCK_M):
             T.copy(A[bx * BLOCK_N, i * BLOCK_M], A_local)
