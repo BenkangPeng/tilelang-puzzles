@@ -77,7 +77,7 @@ def ref_softmax(A: torch.Tensor):
     },
 )
 def tl_softmax_naive(A, BLOCK_N: int, BLOCK_M: int):
-    """"Naive implementation of softmax by using 3 passes."""
+    """ "Naive implementation of softmax by using 3 passes."""
 
     log2_e = 1.44269504
     N, M = T.const("N, M")
@@ -86,7 +86,7 @@ def tl_softmax_naive(A, BLOCK_N: int, BLOCK_M: int):
     B = T.empty((N, M), dtype)
 
     # TODO: Implement this function
-    with T.Kernel(N // BLOCK_N, threads=512) as bx:
+    with T.Kernel(N // BLOCK_N, threads=256) as bx:
         A_local = T.alloc_fragment((BLOCK_N, BLOCK_M), dtype=dtype)
         B_local = T.alloc_fragment((BLOCK_N, BLOCK_M), dtype=dtype)
         MAX_ = T.alloc_fragment((BLOCK_N,), dtype=dtype)
@@ -116,12 +116,72 @@ def tl_softmax_naive(A, BLOCK_N: int, BLOCK_M: int):
     return B
 
 
+@tilelang.jit(
+    pass_configs={
+        tilelang.PassConfigKey.TL_DISABLE_WARP_SPECIALIZED: True,
+        tilelang.PassConfigKey.TL_DISABLE_TMA_LOWER: True,
+    },
+)
+def tl_softmax_online(A, BLOCK_N: int, BLOCK_M: int):
+    """Online softmax by using 2 passes."""
+
+    log2_e = 1.44269504
+    N, M = T.const("N, M")
+    dtype = T.float32
+    A: T.Tensor((N, M), dtype)
+    B = T.empty((N, M), dtype)
+
+    # TODO: Implement this function
+    with T.Kernel(N // BLOCK_N, threads=256) as bx:
+        A_local = T.alloc_fragment((BLOCK_N, BLOCK_M), dtype=dtype)
+        B_local = T.alloc_fragment((BLOCK_N, BLOCK_M), dtype=dtype)
+
+        # 之前所有的block中A的max
+        last_A_max = T.alloc_fragment((BLOCK_N,), dtype=dtype)
+        # 以前的block + 当前block 中A的max
+        cur_A_max = T.alloc_fragment((BLOCK_N,), dtype=dtype)
+        cur_A_exp = T.alloc_fragment((BLOCK_N, BLOCK_M), dtype=dtype)
+        cur_A_exp_sum = T.alloc_fragment((BLOCK_N,), dtype=dtype)
+
+        # SUM = exp(m) * \sum(exp(xi-m))
+        SUM = T.alloc_fragment((BLOCK_N,), dtype=dtype)
+
+        T.fill(cur_A_max, -T.infinity(dtype))
+        T.fill(last_A_max, -T.infinity(dtype))
+        T.clear(SUM)
+        T.clear(B_local)
+
+        for i in T.Serial(M // BLOCK_M):
+            T.copy(A[bx * BLOCK_N, i * BLOCK_M], A_local)
+            T.copy(cur_A_max, last_A_max)
+
+            T.reduce_max(A_local, cur_A_max, dim=1, clear=False)
+            # 计算当前block的exp_sum
+            for bn, bm in T.Parallel(BLOCK_N, BLOCK_M):
+                cur_A_exp[bn, bm] = T.exp2(log2_e * (A_local[bn, bm] - cur_A_max[bn]))
+
+            T.reduce_sum(cur_A_exp, cur_A_exp_sum, dim=1, clear=True)
+
+            for j in T.Parallel(BLOCK_N):
+                SUM[j] = SUM[j] * T.exp2(log2_e * (last_A_max[j] - cur_A_max[j])) + cur_A_exp_sum[j]
+
+        for i in T.Serial(M // BLOCK_M):
+            T.copy(A[bx * BLOCK_N, i * BLOCK_M], A_local)
+            for bn, bm in T.Parallel(BLOCK_N, BLOCK_M):
+                B_local[bn, bm] = T.exp2(log2_e * (A_local[bn, bm] - cur_A_max[bn])) / SUM[bn]
+
+            T.copy(B_local, B[bx * BLOCK_N, i * BLOCK_M])
+
+    return B
+
+
 def run_softmax():
-    print("\n=== Naive Softmax(3 passes) ===\n")
     N = 4096
     M = 16384
     BLOCK_N = 16
     BLOCK_M = 256
+
+    print("\n=== Naive Softmax(3 passes) ===\n")
     test_puzzle(
         tl_softmax_naive,
         ref_softmax,
@@ -129,6 +189,19 @@ def run_softmax():
     )
     bench_puzzle(
         tl_softmax_naive,
+        ref_softmax,
+        {"N": N, "M": M, "BLOCK_N": BLOCK_N, "BLOCK_M": BLOCK_M},
+        bench_torch=True,
+    )
+
+    print("\n=== Online Softmax(2 passes) ===\n")
+    test_puzzle(
+        tl_softmax_online,
+        ref_softmax,
+        {"N": N, "M": M, "BLOCK_N": BLOCK_N, "BLOCK_M": BLOCK_M},
+    )
+    bench_puzzle(
+        tl_softmax_online,
         ref_softmax,
         {"N": N, "M": M, "BLOCK_N": BLOCK_N, "BLOCK_M": BLOCK_M},
         bench_torch=True,
