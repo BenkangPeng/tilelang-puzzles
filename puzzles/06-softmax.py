@@ -69,6 +69,7 @@ def ref_softmax(A: torch.Tensor):
     assert A.dtype == torch.float32
     return torch.softmax(A, dim=1)
 
+# NOTE: My notes of online softmax located in docs/zh/6.softmax/3.my-notes.md.
 
 @tilelang.jit(
     pass_configs={

@@ -51,8 +51,9 @@ Definition:
         for j in range(S):
             P[i, j] = exp(QK[i, j] - MAX)
             SUM += P[i, j]
-        for j in range(M):
+        for j in range(S):
             O[i, j] = P[i, j] / SUM * V[i, j]
+NOTE: 本质上就是先求QK = Q * K, 再对QK做online softmax, 再乘V
 """
 
 
@@ -82,6 +83,58 @@ def tl_scalar_flash_attn(Q, K, V, BLOCK_B: int, BLOCK_S: int):
     O = T.empty((B, S), dtype)
 
     # TODO: Implement this function
+    with T.Kernel(B // BLOCK_B, threads=256) as bx:
+        Q_local = T.alloc_fragment((BLOCK_B, BLOCK_S), dtype=dtype)
+        K_local = T.alloc_fragment((BLOCK_B, BLOCK_S), dtype=dtype)
+        QK_local = T.alloc_fragment((BLOCK_B, BLOCK_S), dtype=dtype)
+
+        m_cur = T.alloc_fragment((BLOCK_B,), dtype=dtype)
+        T.fill(m_cur, -T.infinity(dtype))
+
+        lse = T.alloc_fragment((BLOCK_B,), dtype=dtype)
+        T.fill(lse, -T.infinity(dtype))
+
+        # 当前block内元素的exp
+        cur_exp = T.alloc_fragment((BLOCK_B, BLOCK_S), dtype=dtype)
+        # 当前block内元素的指数和
+        S_cur = T.alloc_fragment((BLOCK_B,), dtype=dtype)
+        T.clear(S_cur)
+
+        for i in T.Serial(S // BLOCK_S):
+            T.copy(Q[bx * BLOCK_B, i * BLOCK_S], Q_local)
+            T.copy(K[bx * BLOCK_B, i * BLOCK_S], K_local)
+
+            for j, k in T.Parallel(BLOCK_B, BLOCK_S):
+                QK_local[j, k] = Q_local[j, k] * K_local[j, k]
+
+            T.reduce_max(QK_local, m_cur, dim=1, clear=False)
+
+            for j, k in T.Parallel(BLOCK_B, BLOCK_S):
+                cur_exp[j, k] = T.exp2(log2_e * (QK_local[j, k] - m_cur[j]))
+
+            T.reduce_sum(cur_exp, S_cur, dim=1, clear=True)
+
+            for j in T.Parallel(BLOCK_B):
+                lse[j] = log2_e * m_cur[j] + T.log2(T.exp2(lse[j] - log2_e * m_cur[j]) + S_cur[j])
+
+        O_local = T.alloc_fragment((BLOCK_B, BLOCK_S), dtype=dtype)
+        V_local = T.alloc_fragment((BLOCK_B, BLOCK_S), dtype=dtype)
+        for i in T.Serial(S // BLOCK_S):
+            T.copy(Q[bx * BLOCK_B, i * BLOCK_S], Q_local)
+            T.copy(K[bx * BLOCK_B, i * BLOCK_S], K_local)
+            T.copy(V[bx * BLOCK_B, i * BLOCK_S], V_local)
+
+            for j, k in T.Parallel(BLOCK_B, BLOCK_S):
+                O_local[j, k] = (
+                    T.exp2(
+                        log2_e * (Q_local[j, k] * K_local[j, k] - m_cur[j])
+                        - lse[j]
+                        + log2_e * m_cur[j]
+                    )
+                    * V_local[j, k]
+                )
+
+            T.copy(O_local, O[bx * BLOCK_B, i * BLOCK_S])
 
     return O
 
