@@ -96,6 +96,24 @@ def tl_conv1d_naive(X, K, BLOCK_N: int, BLOCK_L: int):
     O = T.empty((N, L), dtype)
 
     # TODO: Implement this function
+    with T.Kernel(T.ceildiv(N, BLOCK_N), T.ceildiv(L, BLOCK_L), threads=256) as (bx, by):
+        # 附加KL列
+        X_shared = T.alloc_shared((BLOCK_N, BLOCK_L + KL), dtype=dtype)
+        K_local = T.alloc_fragment((KL,), dtype=dtype)
+        O_local = T.alloc_shared((BLOCK_N, BLOCK_L), dtype=accum_dtype)
+
+        T.copy(K, K_local)
+        T.copy(X[bx * BLOCK_N, by * BLOCK_L], X_shared)
+        T.clear(O_local)
+
+        for i, j in T.Parallel(BLOCK_N, BLOCK_L):
+            for k in T.Serial(KL):
+                if j + k < L:  # Attention!
+                    O_local[i, j] += X_shared[i, j + k].astype(accum_dtype) * K_local[k].astype(
+                        accum_dtype
+                    )
+
+        T.copy(O_local, O[bx * BLOCK_N, by * BLOCK_L])
 
     return O
 
@@ -202,6 +220,23 @@ def tl_conv1d_multi_outchannel(X, K, BLOCK_N: int, BLOCK_L: int):
     O = T.empty((N, L, F), dtype)
 
     # TODO: Implement this function
+    with T.Kernel(T.ceildiv(N, BLOCK_N), T.ceildiv(L, BLOCK_L), threads=256) as (bx, by):
+        X_shared = T.alloc_shared((BLOCK_N, BLOCK_L + KL), dtype=dtype)
+        K_shared = T.alloc_shared((KL, F), dtype=dtype)
+        O_local = T.alloc_shared((BLOCK_N, BLOCK_L, F), dtype=accum_dtype)
+
+        T.copy(X[bx * BLOCK_N, by * BLOCK_L], X_shared)
+        T.copy(K, K_shared)
+        T.clear(O_local)
+
+        for i, j, f in T.Parallel(BLOCK_N, BLOCK_L, F):
+            for k in T.Serial(KL):
+                if j + k < L:
+                    O_local[i, j, f] += X_shared[i, j + k].astype(accum_dtype) * K_shared[
+                        k, f
+                    ].astype(accum_dtype)
+
+        T.copy(O_local, O[bx * BLOCK_N, by * BLOCK_L, 0])
 
     return O
 
