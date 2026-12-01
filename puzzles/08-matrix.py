@@ -64,6 +64,23 @@ def tl_gemv(A, B, BLOCK_M: int, BLOCK_K: int):
 
     # TODO: Implement this function
     
+    with T.Kernel(T.ceildiv(M, BLOCK_M), threads=256) as bx:
+        A_local = T.alloc_fragment((BLOCK_M, BLOCK_K), dtype=dtype)
+        B_local = T.alloc_fragment((BLOCK_K,), dtype=dtype)
+        mul = T.alloc_fragment((BLOCK_M, BLOCK_K), dtype=accum_dtype)
+        acc = T.alloc_fragment((BLOCK_M,), dtype=accum_dtype)
+        T.clear(acc)
+
+        for i in T.Serial(K // BLOCK_K):
+            T.copy(A[bx * BLOCK_M, i * BLOCK_K], A_local)
+            T.copy(B[i * BLOCK_K], B_local)
+            for j, k in T.Parallel(BLOCK_M, BLOCK_K):
+                mul[j, k] = A_local[j, k].astype(accum_dtype) * B_local[k].astype(accum_dtype)
+
+            T.reduce_sum(mul, acc, dim=1, clear=False)
+
+        T.copy(acc, C[bx * BLOCK_M])
+
     return C
 
 
@@ -144,6 +161,17 @@ def tl_matmul_naive(A, B, BLOCK_M: int, BLOCK_N: int, BLOCK_K: int):
     C = T.empty((M, N), dtype)
 
     # TODO: Implement this function
+    with T.Kernel(T.ceildiv(M, BLOCK_M), T.ceildiv(N, BLOCK_N), threads=256) as (bx, by):
+        A_local = T.alloc_fragment((BLOCK_M, BLOCK_K), dtype=dtype)
+        B_local = T.alloc_fragment((BLOCK_K, BLOCK_N), dtype=dtype)
+        C_local = T.alloc_fragment((BLOCK_M, BLOCK_N), dtype=accum_dtype)
+        T.clear(C_local)
+
+        for bk in T.Serial(T.ceildiv(K, BLOCK_K)):
+            T.copy(A[bx * BLOCK_M, bk * BLOCK_K], A_local)
+            T.copy(B[bk * BLOCK_K, by * BLOCK_N], B_local)
+            T.gemm(A_local, B_local, C_local)
+            T.copy(C_local, C[bx * BLOCK_M, by * BLOCK_N])
 
     return C
 
@@ -218,6 +246,17 @@ def tl_matmul_opt(A, B, BLOCK_M: int, BLOCK_N: int, BLOCK_K: int):
     C = T.empty((M, N), dtype)
 
     # TODO: Implement this function
+    with T.Kernel(T.ceildiv(M, BLOCK_M), T.ceildiv(N, BLOCK_N)) as (bx, by):
+        A_shared = T.alloc_shared((BLOCK_M, BLOCK_K), dtype=dtype)
+        B_shared = T.alloc_shared((BLOCK_K, BLOCK_N), dtype=dtype)
+        C_local = T.alloc_fragment((BLOCK_M, BLOCK_N), dtype=accum_dtype)
+        T.clear(C_local)
+
+        for bk in T.Pipelined(T.ceildiv(K, BLOCK_K), num_stages=3):
+            T.copy(A[bx * BLOCK_M, bk * BLOCK_K], A_shared)
+            T.copy(B[bk * BLOCK_K, by * BLOCK_N], B_shared)
+            T.gemm(A_shared, B_shared, C_local)
+            T.copy(C_local, C[bx * BLOCK_M, by * BLOCK_N])
 
     return C
 
@@ -248,6 +287,7 @@ def run_matmul_opt():
     opt_matmul_kernel = tl_matmul_opt.compile(**args_dict)
     opt_matmul_kernel.print_source_code()
 
+    test_puzzle(tl_matmul_opt, ref_matmul, args_dict)
     bench_puzzle(tl_matmul_naive, ref_matmul, args_dict, bench_torch=True)
     bench_puzzle(tl_matmul_opt, ref_matmul, args_dict, bench_torch=True)
 
