@@ -100,6 +100,7 @@ def tl_softmax_naive(A, BLOCK_N: int, BLOCK_M: int):
         # Pass2: 求每一行的和
         SUM = T.alloc_fragment((BLOCK_N,), dtype=dtype)
         T.clear(SUM)
+
         for i in T.Serial(M // BLOCK_M):
             T.copy(A[bx * BLOCK_N, i * BLOCK_M], A_local)
             for bn, bm in T.Parallel(BLOCK_N, BLOCK_M):
@@ -153,17 +154,17 @@ def tl_softmax_online(A, BLOCK_N: int, BLOCK_M: int):
         for i in T.Serial(M // BLOCK_M):
             T.copy(A[bx * BLOCK_N, i * BLOCK_M], A_local)
 
-            # 当前block自己的max（不 accumulate）
-            T.reduce_max(A_local, cur_block_max, dim=1, clear=True)
+            # current block的max
+            T.reduce_max(A_local, cur_block_max, dim=1, clear=True)  # clear=True, 每次迭代都清零
 
             # FlashAttention 风格在线更新：先缩放旧的 SUM，再更新 running max
-            # m_prev - m_new <= 0，所以缩放因子 <= 1，不会溢出
             for j in T.Parallel(BLOCK_N):
-                # 之前的block的max value
+                # 保存之前的block的max value, cur_A_max将会被刷新
                 m_prev = cur_A_max[j]
                 # update the max value
                 cur_A_max[j] = T.max(m_prev, cur_block_max[j])
-                # Update/Scale the sum of previous block
+                # Update/Scale the sum of previous blocks
+                # S = S_old * exp(m - m_cur)
                 SUM[j] = SUM[j] * T.exp2(log2_e * (m_prev - cur_A_max[j]))
 
             # 对当前block的每一个元素做指数运算：exp(A - max) = exp2(log2_e * (A-max))
@@ -180,6 +181,62 @@ def tl_softmax_online(A, BLOCK_N: int, BLOCK_M: int):
             for bn, bm in T.Parallel(BLOCK_N, BLOCK_M):
                 B_local[bn, bm] = T.exp2(log2_e * (A_local[bn, bm] - cur_A_max[bn])) / SUM[bn]
 
+            T.copy(B_local, B[bx * BLOCK_N, i * BLOCK_M])
+
+    return B
+
+
+@tilelang.jit(
+    pass_configs={
+        tilelang.PassConfigKey.TL_DISABLE_WARP_SPECIALIZED: True,
+        tilelang.PassConfigKey.TL_DISABLE_TMA_LOWER: True,
+    },
+)
+def tl_softmax_online_lse(A, BLOCK_N: int, BLOCK_M: int):
+    """Online softmax with LSE by using 2 passes."""
+    log2_e = 1.44269504
+    N, M = T.const("N, M")
+    dtype = T.float32
+    A: T.Tensor((N, M), dtype)
+    B = T.empty((N, M), dtype)
+
+    with T.Kernel(N // BLOCK_N, threads=256) as bx:
+        A_local = T.alloc_fragment((BLOCK_N, BLOCK_M), dtype=dtype)
+        # 截止到目前block(包括当前block)每一行的最大值
+        m_cur = T.alloc_fragment((BLOCK_N,), dtype=dtype)
+
+        # 当前block的元素指数化
+        # exp_local = exp(x_i - m_cur)
+        exp_local = T.alloc_fragment((BLOCK_N, BLOCK_M), dtype=dtype)
+
+        # 当前block的指数和(已减去m_cur)
+        # $S_cur = \sum_{exp_local}$
+        S_cur = T.alloc_fragment((BLOCK_N,), dtype=dtype)
+        L = T.alloc_fragment((BLOCK_N,), dtype=dtype)
+
+        T.fill(m_cur, -T.infinity(dtype))
+        T.fill(L, -T.infinity(dtype))
+
+        for i in T.Serial(M // BLOCK_M):
+            T.copy(A[bx * BLOCK_N, i * BLOCK_M], A_local)
+            T.reduce_max(A_local, m_cur, dim=1, clear=False)
+
+            for j in T.Parallel(BLOCK_N):
+                for k in T.Parallel(BLOCK_M):
+                    exp_local[j, k] = T.exp2(log2_e * (A_local[j, k] - m_cur[j]))
+
+            T.reduce_sum(exp_local, S_cur, dim=1, clear=True)
+
+            for j in T.Parallel(BLOCK_N):
+                # L_{new} = m_{cur} + log(e^{L_{prev}-m_{cur}} + S_{cur})
+                L[j] = m_cur[j] + T.log(T.exp2(log2_e * (L[j] - m_cur[j])) + S_cur[j])
+
+        B_local = T.alloc_fragment((BLOCK_N, BLOCK_M), dtype=dtype)
+        for i in T.Serial(M // BLOCK_M):
+            T.copy(A[bx * BLOCK_N, i * BLOCK_M], A_local)
+
+            for j, k in T.Parallel(BLOCK_N, BLOCK_M):
+                B_local[j, k] = T.exp2(log2_e * (A_local[j, k] - L[j]))
             T.copy(B_local, B[bx * BLOCK_N, i * BLOCK_M])
 
     return B
@@ -212,6 +269,19 @@ def run_softmax():
     )
     bench_puzzle(
         tl_softmax_online,
+        ref_softmax,
+        {"N": N, "M": M, "BLOCK_N": BLOCK_N, "BLOCK_M": BLOCK_M},
+        bench_torch=True,
+    )
+
+    print("\n=== Online Softmax with LSE (2 passes) ===\n")
+    test_puzzle(
+        tl_softmax_online_lse,
+        ref_softmax,
+        {"N": N, "M": M, "BLOCK_N": BLOCK_N, "BLOCK_M": BLOCK_M},
+    )
+    bench_puzzle(
+        tl_softmax_online_lse,
         ref_softmax,
         {"N": N, "M": M, "BLOCK_N": BLOCK_N, "BLOCK_M": BLOCK_M},
         bench_torch=True,
