@@ -228,15 +228,16 @@ def tl_softmax_online_lse(A, BLOCK_N: int, BLOCK_M: int):
             T.reduce_sum(exp_local, S_cur, dim=1, clear=True)
 
             for j in T.Parallel(BLOCK_N):
-                # L_{new} = m_{cur} + log(e^{L_{prev}-m_{cur}} + S_{cur})
-                L[j] = m_cur[j] + T.log(T.exp2(log2_e * (L[j] - m_cur[j])) + S_cur[j])
+                # L'_{new} = log_2e \cdot m_{cur} +
+                # log_2(2^{L'_{prev}-log_2e \cdot m_{cur}} + S_{cur})
+                L[j] = log2_e * m_cur[j] + T.log2(T.exp2(L[j] - log2_e * m_cur[j]) + S_cur[j])
 
         B_local = T.alloc_fragment((BLOCK_N, BLOCK_M), dtype=dtype)
         for i in T.Serial(M // BLOCK_M):
             T.copy(A[bx * BLOCK_N, i * BLOCK_M], A_local)
 
             for j, k in T.Parallel(BLOCK_N, BLOCK_M):
-                B_local[j, k] = T.exp2(log2_e * (A_local[j, k] - L[j]))
+                B_local[j, k] = T.exp2(log2_e * A_local[j, k] - L[j])
             T.copy(B_local, B[bx * BLOCK_N, i * BLOCK_M])
 
     return B

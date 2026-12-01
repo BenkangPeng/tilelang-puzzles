@@ -103,6 +103,7 @@ def tl_softmax(A, BLOCK_N: int, BLOCK_M: int):
         # The first loop use an online algorithm to compute LSE.
         for m_blk_id in T.Serial(M // BLOCK_M):
             T.copy(A[pid_n * BLOCK_N, m_blk_id * BLOCK_M], A_local)
+            # NOTE: 跨block时会清空cur_max_A, 所以cur_max_A只是当前block的A的最大值
             T.reduce_max(A_local, cur_max_A, dim=1, clear=True)
 
             for i, j in T.Parallel(BLOCK_N, BLOCK_M):
